@@ -1,9 +1,6 @@
 # Workspace (all generated/secret data)
 workspace/*
-!workspace/test_data/
-
-# Development notes (not git-tracked)
-dev_memo/
+!workspace/.gitkeep
 
 # Temporary files
 *.tmp
