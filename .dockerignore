@@ -1,0 +1,12 @@
+# Files to exclude during Docker build
+.git
+.gitignore
+README*.md
+workspace/
+*.age
+*.txt
+*.key
+shares*.txt
+bundle.*
+.env
+.DS_Store

@@ -1,0 +1,19 @@
+services:
+  safebundle:
+    build: .
+    container_name: safebundle-crypto
+    volumes:
+      - ./workspace:/workspace
+      - ./scripts:/opt/safebundle-scripts:ro
+      - ./test:/opt/test:ro
+    working_dir: /workspace
+    tty: true
+    stdin_open: true
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+        reservations:
+          memory: 256M
