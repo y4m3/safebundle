@@ -49,8 +49,8 @@ Security note:
 
 ## Secure Passphrase Handling
 
-- The script reads P from an interactive TTY. If stdin is not a TTY, it attempts `/dev/tty`.
-- If no TTY is available, the script aborts with guidance instead of accepting P via unsafe channels.
+- The script reads P from stdin when non-interactive; otherwise it prompts on the TTY (fallback to `/dev/tty` if needed).
+- If no safe input method is available, the script aborts rather than accepting P via insecure channels.
 - P is cleared from shell variables immediately after key derivation.
 
 ## Recommended Layout
@@ -78,8 +78,9 @@ docker compose exec safebundle bash -lc '
 
 The script will:
 
-- Verify checksum (`bundle.age.sha256`) if present
-- Reconstruct the key from the first 3 shares found
+- Verify checksum (`bundle.age.sha256`) — required for tamper detection
+- Auto-load parameters from `bundle.params.json` if present (recommended to store alongside `bundle.age`)
+- Reconstruct the key from the first 3 valid shares found
 - Prompt for (or read) P, derive the decryption key, and write `bundle.recovered.txt`
 
 ## Outputs
@@ -98,7 +99,7 @@ docker compose exec safebundle bash -lc '
 # Explicit Argon2/threshold parameters must match encryption time (defaults already do):
 docker compose exec safebundle bash -lc '
   cd /workspace/recovery_restore
-  THRESHOLD=3 ARGON_T=3 ARGON_M=18 ARGON_P=2 ARGON_L=32 \
+  THRESHOLD=3 ARGON_T=3 ARGON_M_EXP=18 ARGON_P=2 ARGON_L=32 \
   bash /opt/safebundle-scripts/decrypt_bundle.sh
 '
 ```
