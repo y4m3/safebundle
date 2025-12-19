@@ -17,7 +17,7 @@ SHARES=${SHARES:-5}
 TOKEN=${TOKEN:-doc}
 SECLEVEL=${SECLEVEL:-256}
 ARGON_T=${ARGON_T:-3}
-ARGON_M=${ARGON_M:-18}   # 2^18 KiB = 256 MiB
+ARGON_M_EXP=${ARGON_M_EXP:-${ARGON_M:-18}}   # exponent for 2^m KiB
 ARGON_P=${ARGON_P:-2}
 ARGON_L=${ARGON_L:-32}   # bytes
 
@@ -30,14 +30,21 @@ fi
 BUNDLE_BASE="$(basename "$BUNDLE_TXT")"
 OUT_AGE="$BUNDLE_DIR/bundle.age"
 OUT_SHA="$OUT_AGE.sha256"
-PARAMS_FILE="$BUNDLE_DIR/bundle.params"
-SHARES_ALL="$BUNDLE_DIR/shares.all.txt"
 
 # 1) Generate random key K (hex)
 K_HEX="$(openssl rand -hex 32)"
 
-# 2) Split K via ssss (hex mode)
-printf '%s\n' "$K_HEX" | ssss-split -t "$THRESHOLD" -n "$SHARES" -w "$TOKEN" -s "$SECLEVEL" -x -q > "$SHARES_ALL"
+# 2) Split K via ssss (hex mode) - output to temp file
+TMP_SHARES="$(mktemp)"
+PASSFILE=""
+EXPECT_SCRIPT=""
+cleanup() {
+  rm -f "$TMP_SHARES"
+  [[ -n "$PASSFILE" ]] && rm -f "$PASSFILE"
+  [[ -n "$EXPECT_SCRIPT" ]] && rm -f "$EXPECT_SCRIPT"
+}
+trap cleanup EXIT
+printf '%s\n' "$K_HEX" | ssss-split -t "$THRESHOLD" -n "$SHARES" -w "$TOKEN" -s "$SECLEVEL" -x -q > "$TMP_SHARES"
 
 # 3) Read passphrase P (memorized secret)
 if [[ -n "${P_INPUT:-}" ]]; then
@@ -45,9 +52,7 @@ if [[ -n "${P_INPUT:-}" ]]; then
 else
   # 1) Prefer stdin if data is available (automation-safe; no args/env)
   if [[ ! -t 0 ]]; then
-    if IFS= read -r -t 0 _has_stdin; then
-      IFS= read -r P || true
-    fi
+    IFS= read -r P || true
   fi
   # 2) Interactive TTY prompt
   if [[ -z "${P:-}" && -t 0 ]]; then
@@ -64,14 +69,12 @@ else
 fi
 
 # 4) Derive D = Argon2id(P, salt=K_HEX)
-D_ENC="$(printf '%s' "$P" | argon2 "$K_HEX" -id -t "$ARGON_T" -m "$ARGON_M" -p "$ARGON_P" -l "$ARGON_L" -e | tr -d '\n')"
+D_ENC="$(printf '%s' "$P" | argon2 "$K_HEX" -id -t "$ARGON_T" -m "$ARGON_M_EXP" -p "$ARGON_P" -l "$ARGON_L" -e | tr -d '\n')"
 unset P
 
 # 5) Encrypt bundle via age using expect to feed D_ENC twice
 PASSFILE="$(mktemp)"
 EXPECT_SCRIPT="$(mktemp)"
-cleanup() { rm -f "$PASSFILE" "$EXPECT_SCRIPT"; }
-trap cleanup EXIT
 chmod 600 "$PASSFILE"
 printf '%s' "$D_ENC" > "$PASSFILE"
 unset D_ENC
@@ -89,10 +92,10 @@ close $f
 
 spawn age --encrypt --passphrase -o $outfile $infile
 expect {
-  -re "Enter passphrase.*:" { send -- "$pass\r" }
+  -re {(?i).*passphrase.*:} { send -- "$pass\r" }
 }
 expect {
-  -re "Confirm passphrase.*:" { send -- "$pass\r" }
+  -re {(?i).*confirm.*passphrase.*:} { send -- "$pass\r" }
   eof
 }
 expect eof
@@ -103,42 +106,47 @@ PASSFILE="$PASSFILE" INFILE="$BUNDLE_TXT" OUTFILE="$OUT_AGE" expect -f "$EXPECT_
 # 6) Write checksum
 sha256sum "$OUT_AGE" > "$OUT_SHA"
 
-# 7) Save parameters (no secrets stored)
-cat > "$PARAMS_FILE" <<PARAMS
-ssss:
-  threshold: ${THRESHOLD}
-  shares: ${SHARES}
-  token: ${TOKEN}
-  hex_mode: true
-  seclevel_bits: ${SECLEVEL}
-
-argon2:
-  type: argon2id
-  t: ${ARGON_T}
-  m: ${ARGON_M}   # 2^m KiB
-  p: ${ARGON_P}
-  l: ${ARGON_L}
-  salt: K_HEX (secret; reconstructed from shares)
-
-notes:
-  - K is never written to disk except via shares
-  - Do not store P anywhere
+# 7) Save parameters JSON (no secrets stored)
+PARAMS_FILE_JSON="$BUNDLE_DIR/bundle.params.json"
+cat > "$PARAMS_FILE_JSON" <<PARAMS
+{
+  "version": 1,
+  "ssss": {
+    "threshold": ${THRESHOLD},
+    "shares": ${SHARES},
+    "token": "${TOKEN}",
+    "hex_mode": true,
+    "seclevel_bits": ${SECLEVEL}
+  },
+  "argon2": {
+    "type": "argon2id",
+    "t": ${ARGON_T},
+    "m_exp": ${ARGON_M_EXP},
+    "p": ${ARGON_P},
+    "l": ${ARGON_L}
+  },
+  "meta": {
+    "source_basename": "${BUNDLE_BASE}"
+  }
+}
 PARAMS
 
 # 8) Fan-out shares to separate files
 idx=1
+share_count=0
 while IFS= read -r line; do
   share_file="$BUNDLE_DIR/share_${idx}.txt"
   printf '%s\n' "$line" > "$share_file"
   chmod 600 "$share_file"
   idx=$((idx+1))
-done < "$SHARES_ALL"
+  share_count=$((share_count+1))
+done < "$TMP_SHARES"
 
-chmod 600 "$OUT_AGE" "$OUT_SHA" "$PARAMS_FILE" "$SHARES_ALL"
+chmod 600 "$OUT_AGE" "$OUT_SHA" "$PARAMS_FILE_JSON"
 
 echo "Created:"
 echo "  $OUT_AGE"
 echo "  $OUT_SHA"
-echo "  $PARAMS_FILE"
-echo "  $SHARES_ALL and share_*.txt"
+echo "  $PARAMS_FILE_JSON"
+echo "  share_*.txt (${share_count} files)"
 echo "Done."

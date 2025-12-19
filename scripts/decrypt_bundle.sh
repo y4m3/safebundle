@@ -11,13 +11,27 @@ SHARES_GLOB="${3:-share_*.txt}"
 THRESHOLD=${THRESHOLD:-3}
 TOKEN=${TOKEN:-doc}
 ARGON_T=${ARGON_T:-3}
-ARGON_M=${ARGON_M:-18}
+ARGON_M_EXP=${ARGON_M_EXP:-${ARGON_M:-18}}
 ARGON_P=${ARGON_P:-2}
 ARGON_L=${ARGON_L:-32}
 
 if [[ ! -f "$IN_AGE" ]]; then
   echo "[ERROR] age file not found: $IN_AGE" >&2
   exit 1
+fi
+
+# Load parameters from bundle.params.json if present
+PARAMS_FILE_JSON="${IN_AGE%.age}.params.json"
+if [[ -f "$PARAMS_FILE_JSON" ]]; then
+  THRESHOLD=$(jq -r '.ssss.threshold // empty' "$PARAMS_FILE_JSON" 2>/dev/null || echo "$THRESHOLD")
+  TOKEN=$(jq -r '.ssss.token // empty' "$PARAMS_FILE_JSON" 2>/dev/null || echo "$TOKEN")
+  ARGON_T=$(jq -r '.argon2.t // empty' "$PARAMS_FILE_JSON" 2>/dev/null || echo "$ARGON_T")
+  ARGON_M_EXP=$(jq -r '.argon2.m_exp // empty' "$PARAMS_FILE_JSON" 2>/dev/null || echo "$ARGON_M_EXP")
+  ARGON_P=$(jq -r '.argon2.p // empty' "$PARAMS_FILE_JSON" 2>/dev/null || echo "$ARGON_P")
+  ARGON_L=$(jq -r '.argon2.l // empty' "$PARAMS_FILE_JSON" 2>/dev/null || echo "$ARGON_L")
+  echo "[INFO] Loaded parameters from $PARAMS_FILE_JSON" >&2
+else
+  echo "[WARN] bundle.params.json not found; using default parameters" >&2
 fi
 
 # Collect shares (robust globbing, no ls)
@@ -49,15 +63,42 @@ if (( found < THRESHOLD )); then
   exit 1
 fi
 
-# Verify checksum if present
-if [[ -f "${IN_AGE}.sha256" ]]; then
-  sha256sum -c "${IN_AGE}.sha256"
+# Validate share file contents (basic format/token check)
+invalid=0
+while IFS= read -r line; do
+  if ! [[ "$line" =~ ^${TOKEN}-[0-9]+-[0-9a-f]+$ ]]; then
+    echo "[ERROR] Invalid share line format: $line" >&2
+    invalid=1
+    break
+  fi
+done < "$TMP_SHARES"
+if (( invalid != 0 )); then
+  exit 1
 fi
 
-# Reconstruct K (capture stdout only)
-K_HEX="$(ssss-combine -t "$THRESHOLD" -w "$TOKEN" -x -q < "$TMP_SHARES" 2>&1 | tr -d '\r\n')"
+# Verify checksum (mandatory)
+if [[ ! -f "${IN_AGE}.sha256" ]]; then
+  echo "[ERROR] Checksum file ${IN_AGE}.sha256 not found (required for security)" >&2
+  exit 1
+fi
+sha256sum -c "${IN_AGE}.sha256"
+
+# Reconstruct K (ssss-combine outputs to stderr in -q mode, so use 2>&1)
+TMP_KEY="$(mktemp)"
+if ! ssss-combine -t "$THRESHOLD" -w "$TOKEN" -x -q < "$TMP_SHARES" > "$TMP_KEY" 2>&1; then
+  rm -f "$TMP_KEY"
+  echo "[ERROR] ssss-combine failed" >&2
+  exit 1
+fi
+K_HEX="$(tr -d '\r\n' < "$TMP_KEY")"
+rm -f "$TMP_KEY"
 if [[ -z "$K_HEX" ]]; then
   echo "[ERROR] Failed to reconstruct key (K_HEX is empty)" >&2
+  exit 1
+fi
+# Validate K_HEX is 64-char hex
+if ! [[ "$K_HEX" =~ ^[0-9a-f]{64}$ ]]; then
+  echo "[ERROR] Reconstructed key is not valid 64-char hex: $K_HEX" >&2
   exit 1
 fi
 
@@ -84,7 +125,7 @@ else
 fi
 
 # Derive D
-D_ENC="$(printf '%s' "$P" | argon2 "$K_HEX" -id -t "$ARGON_T" -m "$ARGON_M" -p "$ARGON_P" -l "$ARGON_L" -e | tr -d '\n')"
+D_ENC="$(printf '%s' "$P" | argon2 "$K_HEX" -id -t "$ARGON_T" -m "$ARGON_M_EXP" -p "$ARGON_P" -l "$ARGON_L" -e | tr -d '\n')"
 unset P
 unset K_HEX
 if [[ -z "$D_ENC" ]]; then
@@ -92,13 +133,12 @@ if [[ -z "$D_ENC" ]]; then
   exit 1
 fi
 
-# Decrypt via age using expect to feed passphrase from file
 PASSFILE="$(mktemp)"
+EXPECT_SCRIPT="$(mktemp)"
 chmod 600 "$PASSFILE"
 printf '%s' "$D_ENC" > "$PASSFILE"
 unset D_ENC
 
-EXPECT_SCRIPT="$(mktemp)"
 cat > "$EXPECT_SCRIPT" <<'EOS'
 log_user 0
 set timeout -1
@@ -116,7 +156,7 @@ if {[catch {spawn age --decrypt -o $outfile $infile} err]} {
 }
 
 expect {
-  -re "Enter passphrase.*:" { send -- "$pass\r" }
+  -re {(?i).*passphrase.*:} { send -- "$pass\r" }
   eof {}
 }
 catch { expect eof }
@@ -128,7 +168,7 @@ if { $exit_status != 0 } {
 EOS
 
 PASSFILE="$PASSFILE" INFILE="$IN_AGE" OUTFILE="$OUT_TXT" expect -f "$EXPECT_SCRIPT"
-rm -f "$EXPECT_SCRIPT"
+rm -f "$EXPECT_SCRIPT" "$PASSFILE"
 
 if [[ -f "$OUT_TXT" ]]; then
   chmod 600 "$OUT_TXT"
