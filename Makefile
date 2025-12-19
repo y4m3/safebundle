@@ -3,7 +3,7 @@ SERVICE = safebundle
 WORKDIR = /workspace
 SCRIPTS = /opt/safebundle-scripts
 
-.PHONY: up down down-clean exec logs shell test encrypt decrypt verify clean
+.PHONY: up down down-clean exec logs shell test encrypt decrypt verify verify-bundle clean
 
 up:
 	$(COMPOSE) up -d
@@ -56,6 +56,11 @@ decrypt:
 # Verify required tools inside container
 verify:
 	$(COMPOSE) exec $(SERVICE) bash -lc 'set -euo pipefail; bash $(SCRIPTS)/verify_tools.sh'
+# Verify a bundle can be decrypted with provided shares (reads P from stdin or prompts)
+# Usage:
+#   make verify-bundle V_AGE=/workspace/recovery/bundle.age V_SHARES="/workspace/recovery/share_*.txt"
+verify-bundle:
+	$(COMPOSE) exec $(SERVICE) bash -lc 'set -euo pipefail; bash $(SCRIPTS)/verify_bundle.sh "$(V_AGE)" "$(V_SHARES)"'
 
 # Clean sensitive artifacts in workspace
 clean:

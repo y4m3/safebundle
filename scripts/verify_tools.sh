@@ -2,7 +2,7 @@
 set -euo pipefail
 umask 077
 
-REQUIRED=(age ssss-split ssss-combine argon2 expect openssl sha256sum)
+REQUIRED=(age ssss-split ssss-combine argon2 expect openssl sha256sum jq)
 
 fail() {
   echo "[ERROR] $1" >&2
@@ -21,6 +21,7 @@ for cmd in "${REQUIRED[@]}"; do
     expect)         "$cmd" -version | head -n 1 || true ;;
     openssl)        "$cmd" version || true ;;
     sha256sum)      echo "sha256sum available" ;;
+    jq)             "$cmd" --version | head -n 1 || true ;;
     *)              "$cmd" --version || true ;;
   esac
 done

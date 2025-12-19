@@ -12,6 +12,7 @@ RUN apt-get update && apt-get install -y \
     argon2 \
     expect \
     openssl \
+    jq \
     coreutils \
     vim \
     curl \
